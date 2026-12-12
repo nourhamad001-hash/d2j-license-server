@@ -4,10 +4,15 @@ from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from html import escape
 from urllib.parse import parse_qs, urlsplit
+import os
 import secrets
 import json
 import threading
 import time
+
+# Extra hostnames (beyond loopback) allowed in the HTTP Host header, e.g. for
+# a Render deployment: "d2j-license-server.onrender.com,accounting.aikitlb.tech"
+ALLOWED_HOSTS = {h.strip().lower() for h in os.environ.get('ALLOWED_HOSTS', '').split(',') if h.strip()}
 
 
 def esc(value):
@@ -103,7 +108,12 @@ class Handler(BaseHTTPRequestHandler):
 
     def allowed_host(self):
         port = self.server.server_port
-        return self.headers.get('Host') in (f'127.0.0.1:{port}', f'localhost:{port}')
+        host = self.headers.get('Host', '')
+        if host in (f'127.0.0.1:{port}', f'localhost:{port}'):
+            return True
+        # Host header has no port for the standard HTTPS port (443), which is
+        # what Render's proxy forwards as, so compare the bare hostname too.
+        return host.lower().split(':')[0] in ALLOWED_HOSTS
 
     def session(self, create=False):
         cookie = SimpleCookie()
@@ -245,7 +255,8 @@ class Handler(BaseHTTPRequestHandler):
         if urlsplit(self.path).path in ('/api/v1/activate','/api/v1/verify'):
             return self.api_post()
         origin = self.headers.get('Origin')
-        if origin and origin != 'http://'+self.headers.get('Host',''):
+        host = self.headers.get('Host','')
+        if origin and origin not in (f'http://{host}', f'https://{host}'):
             return self.respond('Invalid origin.',403)
         try:
             size = int(self.headers.get('Content-Length','0'))
